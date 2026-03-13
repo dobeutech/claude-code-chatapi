@@ -44,7 +44,7 @@ runs:
       if: inputs.install_github_mcp == 'true'
       shell: bash
       run: |
-        claude mcp add-json github '{
+        JSON_CONFIG=$(jq -n --arg token "$GITHUB_TOKEN" '{
           "command": "docker",
           "args": [
             "run",
@@ -55,34 +55,37 @@ runs:
             "ghcr.io/github/github-mcp-server:sha-ff3036d"
           ],
           "env": {
-            "GITHUB_PERSONAL_ACCESS_TOKEN": "${{ inputs.GITHUB_TOKEN }}"
+            "GITHUB_PERSONAL_ACCESS_TOKEN": $token
           }
-        }'
+        }')
+        claude mcp add-json github "$JSON_CONFIG"
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
 
     - name: Prepare Prompt File
       shell: bash
       id: prepare_prompt
       run: |
         # Check if either prompt or prompt_file is provided
-        if [ -z "${{ inputs.prompt }}" ] && [ -z "${{ inputs.prompt_file }}" ]; then
+        if [ -z "$INPUT_PROMPT" ] && [ -z "$INPUT_PROMPT_FILE" ]; then
           echo "::error::Neither 'prompt' nor 'prompt_file' was provided. At least one is required."
           exit 1
         fi
 
         # Determine which prompt source to use
-        if [ ! -z "${{ inputs.prompt_file }}" ]; then
+        if [ ! -z "$INPUT_PROMPT_FILE" ]; then
           # Check if the prompt file exists
-          if [ ! -f "${{ inputs.prompt_file }}" ]; then
-            echo "::error::Prompt file '${{ inputs.prompt_file }}' does not exist."
+          if [ ! -f "$INPUT_PROMPT_FILE" ]; then
+            echo "::error::Prompt file '$INPUT_PROMPT_FILE' does not exist."
             exit 1
           fi
 
           # Use the provided prompt file
-          PROMPT_PATH="${{ inputs.prompt_file }}"
+          PROMPT_PATH="$INPUT_PROMPT_FILE"
         else
           mkdir -p /tmp/claude-action
           PROMPT_PATH="/tmp/claude-action/prompt.txt"
-          echo "${{ inputs.prompt }}" > "$PROMPT_PATH"
+          echo "$INPUT_PROMPT" > "$PROMPT_PATH"
         fi
 
         # Verify the prompt file is not empty
@@ -93,44 +96,50 @@ runs:
 
         # Save the prompt path for the next step
         echo "PROMPT_PATH=$PROMPT_PATH" >> $GITHUB_ENV
+      env:
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_PROMPT_FILE: ${{ inputs.prompt_file }}
 
     - name: Run Claude Code
       shell: bash
       id: run_claude
       run: |
-        ALLOWED_TOOLS_ARG=""
-        if [ ! -z "${{ inputs.allowed_tools }}" ]; then
-          ALLOWED_TOOLS_ARG="--allowedTools ${{ inputs.allowed_tools }}"
+        ALLOWED_TOOLS_ARG=()
+        if [ ! -z "$ALLOWED_TOOLS" ]; then
+          ALLOWED_TOOLS_ARG=("--allowedTools" "$ALLOWED_TOOLS")
         fi
 
         # Set a timeout to ensure the command doesn't run indefinitely
-        timeout_seconds=$((${{ inputs.timeout_minutes }} * 60))
+        timeout_seconds=$((TIMEOUT_MINUTES * 60))
 
-        if [ -z "${{ inputs.output_file }}" ]; then
+        if [ -z "$OUTPUT_FILE" ]; then
           # Run Claude Code and output to console
-          timeout $timeout_seconds claude \
+          timeout "$timeout_seconds" claude \
             -p \
             --verbose \
             --output-format stream-json \
-            "$(cat ${{ env.PROMPT_PATH }})" \
-            ${{ inputs.allowed_tools != '' && format('--allowedTools "{0}"', inputs.allowed_tools) || '' }}
+            "$(cat "$PROMPT_PATH")" \
+            "${ALLOWED_TOOLS_ARG[@]}"
         else
           # Run Claude Code and tee output to console and file
-          timeout $timeout_seconds claude \
+          timeout "$timeout_seconds" claude \
             -p \
             --verbose \
             --output-format stream-json \
-            "$(cat ${{ env.PROMPT_PATH }})" \
-            ${{ inputs.allowed_tools != '' && format('--allowedTools "{0}"', inputs.allowed_tools) || '' }} | tee output.txt
+            "$(cat "$PROMPT_PATH")" \
+            "${ALLOWED_TOOLS_ARG[@]}" | tee output.txt
 
           # Process output.txt into JSON in a separate step
           jq -s '.' output.txt > output.json
 
           # Extract the result from the last item in the array (system message)
-          jq -r '.[-1].result' output.json > "${{ inputs.output_file }}"
+          jq -r '.[-1].result' output.json > "$OUTPUT_FILE"
 
-          echo "Complete output saved to output.json, final response saved to ${{ inputs.output_file }}"
+          echo "Complete output saved to output.json, final response saved to $OUTPUT_FILE"
         fi
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
         GITHUB_TOKEN: ${{ inputs.github_token }}
+        ALLOWED_TOOLS: ${{ inputs.allowed_tools }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        OUTPUT_FILE: ${{ inputs.output_file }}
