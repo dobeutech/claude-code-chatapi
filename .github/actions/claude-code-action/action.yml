@@ -85,7 +85,7 @@ runs:
         else
           mkdir -p /tmp/claude-action
           PROMPT_PATH="/tmp/claude-action/prompt.txt"
-          echo "$INPUT_PROMPT" > "$PROMPT_PATH"
+          printf '%s\n' "$INPUT_PROMPT" > "$PROMPT_PATH"
         fi
 
         # Verify the prompt file is not empty
@@ -95,7 +95,7 @@ runs:
         fi
 
         # Save the prompt path for the next step
-        echo "PROMPT_PATH=$PROMPT_PATH" >> $GITHUB_ENV
+        printf 'PROMPT_PATH=%s\n' "$PROMPT_PATH" >> "$GITHUB_ENV"
       env:
         INPUT_PROMPT: ${{ inputs.prompt }}
         INPUT_PROMPT_FILE: ${{ inputs.prompt_file }}
@@ -105,29 +105,33 @@ runs:
       id: run_claude
       run: |
         ALLOWED_TOOLS_ARG=()
-        if [ ! -z "$ALLOWED_TOOLS" ]; then
+        if [ -n "$ALLOWED_TOOLS" ]; then
           ALLOWED_TOOLS_ARG=("--allowedTools" "$ALLOWED_TOOLS")
+        fi
+
+        # Validate timeout_minutes is a positive integer before arithmetic expansion
+        if [[ ! "$TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::timeout_minutes must be a positive integer."
+          exit 1
         fi
 
         # Set a timeout to ensure the command doesn't run indefinitely
         timeout_seconds=$((TIMEOUT_MINUTES * 60))
 
+        CLAUDE_CMD=(
+          timeout "$timeout_seconds" claude
+          -p
+          --verbose
+          --output-format stream-json
+          "${ALLOWED_TOOLS_ARG[@]}"
+        )
+
         if [ -z "$OUTPUT_FILE" ]; then
           # Run Claude Code and output to console
-          timeout "$timeout_seconds" claude \
-            -p \
-            --verbose \
-            --output-format stream-json \
-            "$(cat "$PROMPT_PATH")" \
-            "${ALLOWED_TOOLS_ARG[@]}"
+          "${CLAUDE_CMD[@]}" < "$PROMPT_PATH"
         else
           # Run Claude Code and tee output to console and file
-          timeout "$timeout_seconds" claude \
-            -p \
-            --verbose \
-            --output-format stream-json \
-            "$(cat "$PROMPT_PATH")" \
-            "${ALLOWED_TOOLS_ARG[@]}" | tee output.txt
+          "${CLAUDE_CMD[@]}" < "$PROMPT_PATH" | tee output.txt
 
           # Process output.txt into JSON in a separate step
           jq -s '.' output.txt > output.json
